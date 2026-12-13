@@ -1,26 +1,80 @@
+require "securerandom"
+require "fileutils"
+
+# Generate K3s token
+token = File.join(__dir__, "confs/node-token")
+
+unless File.exist?(token)
+  File.write(token, SecureRandom.hex(32))
+  File.chmod(0600, token)
+end
+
+# Generate SSH keys
+ssh_dir = File.join(__dir__, "confs/ssh")
+FileUtils.mkdir_p(ssh_dir)
+
+%w[server agent].each do |role|
+  key = File.join(ssh_dir, "#{role}_id_ed25519")
+
+  unless File.exist?(key) && File.exist?("#{key}.pub")
+    FileUtils.rm_f(key)
+    FileUtils.rm_f("#{key}.pub")
+
+    abort "SSH key generation failed" unless system(
+      "ssh-keygen", "-q", "-t", "ed25519",
+      "-N", "", "-f", key
+    )
+  end
+end
+
 Vagrant.configure("2") do |config|
-  config.vm.box              = "bento/ubuntu-26.04"
-  config.vm.box_version      = "202606.01.0"
+  config.vm.box = "bento/ubuntu-26.04"
+  config.vm.box_version = "202606.01.0"
   config.vm.box_check_update = false
 
-  servers = [
-    { hostname: "jcaroS",  ip: "192.168.56.110", memory: 512, role: "server" },
-    { hostname: "jcaroSW", ip: "192.168.56.111", memory: 512,  role: "agent" },
-  ]
+  config.vm.synced_folder ".", "/vagrant", disabled: true
 
-  servers.each do |machine|
-    config.vm.define machine[:hostname] do |node|
-      node.vm.hostname = machine[:hostname]
-      node.vm.network "private_network", ip: machine[:ip]
+  machines = {
+    "jcaroS"  => ["192.168.56.110", 1024, "server"],
+    "jcaroSW" => ["192.168.56.111", 512, "agent"]
+  }
 
-      node.vm.provider "virtualbox" do |vb|
-        vb.name   = machine[:hostname]
-        vb.memory = machine[:memory]
-        vb.cpus   = 1
+  machines.each do |hostname, settings|
+    ip, memory, role = settings
+    peer = role == "server" ? "agent" : "server"
+
+    config.vm.define hostname do |vm|
+      vm.vm.hostname = hostname
+      vm.vm.network "private_network", ip: ip
+
+      vm.vm.provider "virtualbox" do |vb|
+        vb.name = hostname
+        vb.memory = memory
+        vb.cpus = 1
         vb.linked_clone = true
       end
 
-      # TODO: node.vm.provision "shell", path: "scripts/#{machine[:role]}.sh"
+      vm.vm.provision "file",
+        source: token,
+        destination: "/tmp/node-token"
+
+      vm.vm.provision "file",
+        source: File.join(__dir__, "confs/#{role}.yaml"),
+        destination: "/tmp/k3s-config.yaml"
+
+      %w[private-key own.pub peer.pub].zip([
+        File.join(ssh_dir, "#{role}_id_ed25519"),
+        File.join(ssh_dir, "#{role}_id_ed25519.pub"),
+        File.join(ssh_dir, "#{peer}_id_ed25519.pub")
+      ]).each do |name, source|
+        vm.vm.provision "file",
+          source: source,
+          destination: "/tmp/ssh-#{name}"
+      end
+
+      vm.vm.provision "shell", path: "scripts/ssh.sh"
+      vm.vm.provision "shell", path: "scripts/#{role}.sh"
+      vm.vm.provision "shell", path: "scripts/install-kubectl.sh"
     end
   end
 end

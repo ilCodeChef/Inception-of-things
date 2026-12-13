@@ -3,9 +3,13 @@
 *.log
 *.box
 
-# K3s / kubeconfig artifacts
+# Kubernetes
 *.kubeconfig
-kubeconfig
-node-token
+/kubeconfig
 
+# Generated secrets
+/p1/confs/node-token
+/p1/confs/ssh/
+
+# macOS
 .DS_Store
